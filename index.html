@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>La Planque</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="Livre de recettes">
+<meta name="theme-color" content="#16324f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="La Planque">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icones/icone-180.png">
+<link rel="icon" href="icones/icone-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="tete"><a class="marque" href="#/">La Planque</a><a class="lien-gerer" href="#/gerer" id="lienGerer" hidden>Gérer</a></header>
+<main id="vue" tabindex="-1"><p class="attente">Ouverture du livre…</p></main>
+<nav class="bas" hidden aria-label="Navigation"><a href="#/" data-n="liste">Recettes</a><a href="#/carnet" data-n="carnet">Carnet</a><a href="#/ajouter" data-n="ajouter" id="navAjouter" hidden>Ajouter</a></nav>
+<div id="avis" role="status" aria-live="polite"></div>
+<dialog id="dial"></dialog>
+<script src="coffre.js"></script>
+<script src="moteur.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
