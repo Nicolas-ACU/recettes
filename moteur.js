@@ -48,7 +48,7 @@ const LEURRES = [
   /fleurs? d'orangers?|eau de fleur d'oranger|farine de (?:pois[- ]chiches?|riz|chataignes?|mais|sarrasin)|galettes? de riz|feuilles? de riz/g,
   /bouillons? (?:cube )?(?:d'|de |aux? )(?:legumes?|volaille|poulet|boeuf|poissons?|veau|poule)|(?:cubes?|fonds?|fumet) (?:de bouillon )?(?:d'|de )(?:legumes?|volaille|poulet|boeuf|veau|poissons?)|fond de veau/g,
   /sauce (?:de )?(?:poisson|soja|huitres?)|sel de celeri|oignons? nouveaux?|creme de tartre|beurre de cacao|vin de noix|aux yeux|noix de lavage|sucre de coco|sucre semoule|fecules? de [a-z' ]+|graines? [^|]*?(?:courge|potiron|fenouil|coriandre)s?|pates? a choux?|truffes? au chocolat|cocos? (?:blancs?|plats?|rouges?|frais)|haricots? cocos?|sans (?:boeuf|viande|lait|pate|oeufs?)|vin de riz|bouillon cube [a-z' ]+/g,
-  /(?:a la|en) coque|lait de (?:riz|soja|amandes?|noisettes?)|\([^)]*lait de (?:riz|soja|amande)[^)]*\)|creme de riz|vermicelles? (?:de |en )?chocolat|blancs? de poireaux?(?= $)/g
+  /echalotes? bananes?|(?:a la|en) coque|lait de (?:riz|soja|amandes?|noisettes?)|\([^)]*lait de (?:riz|soja|amande)[^)]*\)|creme de riz|vermicelles? (?:de |en )?chocolat|blancs? de poireaux?(?= $)/g
 ];
 
 function nettoieLeurres(t) {
@@ -144,8 +144,9 @@ function lireTexte(brut) {
   };
 
   for (let k = 0; k < lignes.length; k++) {
-    let l = lignes[k].replace(/^#+ */, ''); if (!l) { if (sec) secs[sec].push(''); continue; }
+    let l = lignes[k].replace(/^#+ */, ''); if (!l) { secs[sec || 'intro'].push(''); continue; }
     const nu = l.replace(/\*\*/g, '').trim(), n = norm(nu).replace(/^[^a-z0-9]+/, '');
+    if (nu === '—') { secs[sec || 'intro'].push('—'); continue; } // changement de colonne
     if (BRUIT.test(norm(nu))) continue;
     if (T_FIN.test(n) && sec === 'rec') break;
     const kv = n.match(/^([a-z -]{4,22}?) ?: ?(.*)$/);
@@ -170,15 +171,31 @@ function lireTexte(brut) {
   }
 
   // aucun titre « Ingrédients » : on trie ligne à ligne
-  if (!nbIng) {
+  const etape = n => secs.intro.findIndex(l => new RegExp('^' + n + ' ?[.)] ?[A-ZÀ-Ý]').test(l));
+  let debut1 = nbIng || secs.rec.length ? -1 : etape(1), sans1 = false; if (debut1 < 0 && !nbIng && !secs.rec.length) { debut1 = etape(2); sans1 = debut1 > 0; }
+  if (debut1 > 0) { // livres et magazines : pas de titres, mais des étapes numérotées
+    const src = secs.intro, STRICT = new RegExp('^(?:\\d+(?:[.,/]\\d+)?|[½¼¾⅓⅔]) ?(?:' + UNITE + '(?![a-z])|[a-zà-ÿœ(])', 'i'); let dans = false, vide = false;
+    secs.intro = []; secs.rec = src.slice(debut1);
+    src.slice(0, debut1).forEach(l => {
+      if (l === '—') { dans = false; vide = true; secs.intro.push(''); return; }
+      if (!l) { vide = true; secs[dans ? 'ing' : 'intro'].push(''); return; }
+      const s = l.replace(PUCE, '');
+      if (STRICT.test(s) && s.length < 60) dans = true; else if (dans && vide && s.length > 42) dans = false;
+      secs[dans ? 'ing' : 'intro'].push(l); vide = false;
+    });
+    if (sans1) { // le « 1. » a été mal lu : la première étape est le dernier paragraphe avant le « 2. »
+      const i = secs.intro; while (i.length && !i[i.length - 1]) i.pop(); let k = i.length - 1; while (k > 0 && i[k - 1] && !/^\W*\w{0,2}\.+ ?[A-ZÀ-Ý]/.test(i[k])) k--;
+      const e = i.splice(Math.max(k, 0)); if (e.length) { e[0] = e[0].replace(/^\W*\w{0,2}\.+ ?(?=[A-ZÀ-Ý])/, ''); secs.rec = e.concat('', secs.rec); }
+    }
+  } else if (!nbIng) {
     const src = secs.intro.concat(secs.rec.length ? [] : []); secs.intro = [];
-    src.forEach(l => { if (!l) return; const s = l.replace(PUCE, '');
+    src.forEach(l => { if (!l || l === '—') return; const s = l.replace(PUCE, '');
       if ((new RegExp('^\\d+(?:[.,/]\\d+)? ?' + UNITE + '(?![a-z])', 'i').test(s) || (QTE.test(s) && s.length < 55 && !/[.!]$/.test(s)) || (PUCE.test(l) && s.length < 60 && !/[.!]$/.test(s))) && !/^\d+[.)] /.test(s)) secs.ing.push(s); else secs.rec.push(l); });
   }
   const recolle = (tab, estIng) => {
     const o = []; let saut = true;
     tab.forEach(l => {
-      if (!l) { saut = true; return; }
+      if (!l || l === '—') { saut = true; return; }
       const puce = PUCE.test(l), s = l.replace(PUCE, '').trim(); if (!s) return;
       const prec = o[o.length - 1];
       const suite = prec && !puce && !/^\d+[.)]? /.test(s) && (estIng ? /^(?:\(|[a-zàâéèêîôûç])/.test(s) && !QTE.test(s) && (!saut || /[(,]$|(?: de| d’| d'| et| ou| à)$/.test(prec))

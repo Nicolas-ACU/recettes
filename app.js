@@ -287,7 +287,7 @@ async function prendPhotos() {
   return allegeFichiers(f);
 }
 function pourLecture(img) { // gris, taille adaptée, et captures en mode sombre inversées
-  const w = img.naturalWidth || img.width, H = img.naturalHeight || img.height, k = Math.min(w < 900 ? 2 : 1, 4200 / Math.max(w, H)), c = document.createElement('canvas');
+  const w = img.naturalWidth || img.width, H = img.naturalHeight || img.height, k = Math.min(w < 700 ? 2.4 : w < 1000 ? 1.8 : 1, 4200 / Math.max(w, H)), c = document.createElement('canvas');
   c.width = Math.round(w * k); c.height = Math.round(H * k); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height);
   const d = x.getImageData(0, 0, c.width, c.height), p = d.data; let s = 0;
   for (let i = 0; i < p.length; i += 4) { const g = p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; p[i] = g; s += g; }
@@ -296,16 +296,76 @@ function pourLecture(img) { // gris, taille adaptée, et captures en mode sombre
   x.putImageData(d, 0, 0); return c;
 }
 let lecteur = null;
+/* Cherche la gouttière entre deux colonnes, même penchée : une bande sans aucun mot, du bas de la page jusqu'à la hauteur « haut ». */
+function gouttiere(d, W) {
+  const m = []; (d.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => p.lines.forEach(l => l.words.forEach(w => { if (w.confidence > 45 && /[a-zà-ÿœ0-9]/i.test(w.text)) m.push({ a: w.bbox.x0, b: w.bbox.x1, y: (w.bbox.y0 + w.bbox.y1) / 2, h: w.bbox.y1 - w.bbox.y0, t: w.bbox.y0 }); }))));
+  if (m.length < 30) return null;
+  const hm = m.map(w => w.h).sort((a, b) => a - b)[Math.floor(m.length * .35)], y1b = Math.max(...m.map(w => w.y)), lignes = []; let y0 = Math.min(...m.map(w => w.t));
+  d.blocks.forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l => { const t = l.words.map(w => w.bbox.y1 - w.bbox.y0).sort((a, b) => a - b); if (l.confidence > 30 && t.length > 1 && l.text.replace(/[^a-zà-ÿœ]/gi, '').length > 5 && l.bbox.y0 < y0 + (y1b - y0) * .4) lignes.push({ y: l.words.map(w => w.bbox.y1).sort((a, b) => a - b)[t.length >> 1], h: l.bbox.y0, r: t[t.length >> 1] / hm }); })));
+  const grand = lignes.filter(l => l.r > 1.4).sort((a, b) => a.h - b.h)[0]; if (grand) y0 = grand.y; // le titre peut enjamber les colonnes
+  const y1 = Math.max(...m.map(w => w.y)), rangs = l => new Set(l.map(w => Math.round(w.y / hm / 1.5))).size;
+  for (let k = 0; k <= 12; k++) {
+    const haut = y0 - 1 + (y1 - y0) * k * .05, c = m.filter(w => w.t >= haut); if (c.length < 24) break; let top = null;
+    for (let s = -.2; s <= .2001; s += .01) {
+      const q = c.map(w => [w.a - s * w.y, w.b - s * w.y]).sort((a, b) => a[0] - b[0]); let fin = q[0][1];
+      for (const [a, b] of q) { const g = a - fin; if (g > hm * .95 && (!top || g > top.g)) { const x = (a + fin) / 2, G = c.filter(w => w.b - s * w.y <= x), D = c.filter(w => w.b - s * w.y > x); if (rangs(G) >= 6 && rangs(D) >= 6 && G.length >= 10 && D.length >= 10) top = { g, x, s, haut }; } fin = Math.max(fin, b); }
+    }
+    if (top) { // remonte jusque sous le titre si presque aucun mot ne barre la gouttière
+      const u = m.filter(w => w.t >= y0 - 1 && w.t < top.haut), barre = u.filter(w => { const X = top.x + top.s * w.y; return w.a < X - hm * .5 && w.b > X + hm * .5; }).length;
+      if (barre <= Math.max(2, u.length * .25)) top.haut = y0; return top;
+    }
+  }
+  return null;
+}
+function colonne(c, g, gauche) { // garde un seul côté de la gouttière, sur fond clair
+  const o = document.createElement('canvas'); o.width = c.width; o.height = c.height; const x = o.getContext('2d'), X = y => g.x + g.s * y, B = gauche ? 0 : c.width;
+  x.fillStyle = '#d8d8d8'; x.fillRect(0, 0, o.width, o.height); x.beginPath(); x.moveTo(X(g.haut), g.haut); x.lineTo(X(c.height), c.height); x.lineTo(B, c.height); x.lineTo(B, g.haut); x.closePath(); x.clip(); x.drawImage(c, 0, 0); return o;
+}
+/* Remet en forme ce que le lecteur a vu : le plus gros texte devient le titre, les lignes illisibles sont écartées. */
+function remetEnForme(d) {
+  const L = []; (d.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => { if (p.fin) L.push({ vide: true, fin: true }); p.lines.forEach(l => { const t = l.text.trim(); if (t) L.push({ t, c: l.confidence, h: l.bbox.y1 - l.bbox.y0, y: l.bbox.y0, x: l.bbox.x0 }); }); L.push({ vide: true }); }));
+  const lettres = t => (t.match(/[a-zà-ÿœ]/gi) || []).length, bon = L.filter(l => l.vide || (l.c >= 35 && lettres(l.t) >= l.t.replace(/\s/g, '').length * .45) || /^\d+ ?[a-z]/i.test(l.t)), txt = bon.filter(l => !l.vide); if (!txt.length) return d.text || '';
+  const med = txt.map(l => l.h).sort((a, b) => a - b)[txt.length >> 1], bas = Math.max(...txt.map(l => l.y));
+  const cand = txt.filter(l => lettres(l.t) >= 4 && l.c >= 55 && l.t.length < 80 && l.y < bas * .5 && l.h > med * 1.25).sort((a, b) => b.h - a.h)[0]; let titre = '';
+  if (cand) { const i = bon.indexOf(cand); let a = i, z = i; const pareil = l => l && !l.vide && l.h > cand.h * .8 && l.h > med * 1.25; while (pareil(bon[z + 1])) z++; while (pareil(bon[a - 1])) a--;
+    titre = corrige(bon.slice(a, z + 1).map(l => l.t).join(' ')).replace(/[\s|_~«»*.,;:-]+$/, ''); bon.splice(a, z - a + 1); for (let k = a - 1; k >= 0; k--) if (!bon[k].vide && bon[k].t.length < 40 && bon[k].t === bon[k].t.toUpperCase()) bon.splice(k, 1); }
+  return (titre ? 'Titre : ' + titre + '\n' : '') + corrige(bon.map(l => l.fin ? '—' : l.vide ? '' : l.t).join('\n'));
+}
+const corrige = t => t.replace(/fieur/g, 'fleur').replace(/ouffi(?=[ée])/g, 'ouffl').replace(/^1!(?= )/gm, '1').replace(/^[|Il](?= [a-zà-ÿœ])/gm, '1').replace(/ [|](?= (?:cuill|pinc|verre|tasse|c\.))/g, ' 1').replace(/(\d) ?[ç@](?= de? )/g, '$1 g').replace(/(\d) ci (?=d)/g, '$1 cl ').replace(/(\d) (?:om|cn)\b/g, '$1 cm').replace(/\bc ?\. ?à ?c ?\./g, 'c. à c.').replace(/\bc ?\. ?à ?s ?\./g, 'c. à s.').replace(/^(\d)(?=c\.)/gm, '$1 ').replace(/ +[‘|}\]"_~;]+$/gm, '').replace(/\n{3,}/g, '\n\n');
 async function ocr(canevas, suivi) {
   await script('lib/tesseract.min.js');
   const b = new URL('lib/', URL_DATA).href;
   if (!lecteur) lecteur = await Tesseract.createWorker('fra', 1, { workerPath: b + 'worker.min.js', corePath: b + 'tesseract-core-simd-lstm.wasm.js', langPath: b.replace(/\/$/, ''), workerBlobURL: false, logger: m => { if (m.status === 'recognizing text' && lecteur && lecteur.suivi) lecteur.suivi(m.progress); } });
-  lecteur.suivi = suivi; const r = await lecteur.recognize(canevas); return r.data.text;
+  const lis = async (c, a, z) => { lecteur.suivi = p => suivi(a + p * (z - a)); return (await lecteur.recognize(c, {}, { text: true, blocks: true })).data; };
+  const d = await lis(canevas, 0, .4), g = gouttiere(d, canevas.width); if (!g) return remetEnForme(d);
+  const G = await lis(colonne(canevas, g, true), .4, .7), E = await lis(colonne(canevas, g, false), .7, 1);
+  const tete = (d.blocks || []).map(b => ({ ...b, paragraphs: b.paragraphs.map(p => ({ ...p, lines: p.lines.filter(l => (l.bbox.y0 + l.bbox.y1) / 2 <= g.haut) })) }));
+  return remetEnForme({ blocks: [...tete, ...(G.blocks || []), { paragraphs: [{ lines: [], fin: true }] }, ...(E.blocks || [])], text: G.text + '\n' + E.text });
+}
+/* Cadrage : une page à la fois, sans les photos voisines. Rend un canevas, ou null si on renonce. */
+async function cadre(img, i, n) {
+  let c = document.createElement('canvas'); { const w = img.naturalWidth || img.width, H = img.naturalHeight || img.height, k = Math.min(1, 4000 / Math.max(w, H)); c.width = w * k; c.height = H * k; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); }
+  let z = [0, 0, 1, 1];
+  const r = await dialogue(`<h2>Cadrez la recette${n > 1 ? ` (${i + 1} sur ${n})` : ''}</h2><p style="margin:0 0 10px">Tirez les coins pour ne garder que le texte de la recette : une seule page, sans les photos.</p><div class="cadreur"><div class="toile"><div class="zone"><i data-c="0"></i><i data-c="1"></i><i data-c="2"></i><i data-c="3"></i></div></div></div><div class="fin"><button data-r="">Annuler</button><button type="button" id="tourne">Pivoter</button><button class="fort" data-r="ok">${i + 1 < n ? 'Suivante' : 'Lire'}</button></div>`, d => {
+    const toile = $('.toile', d), zone = $('.zone', d);
+    const pose = () => { zone.style.left = z[0] * 100 + '%'; zone.style.top = z[1] * 100 + '%'; zone.style.width = (z[2] - z[0]) * 100 + '%'; zone.style.height = (z[3] - z[1]) * 100 + '%'; };
+    const met = () => { $$('canvas', toile).forEach(x => x.remove()); toile.prepend(c); toile.style.aspectRatio = c.width + '/' + c.height; toile.style.width = `min(100%, ${(56 * c.width / c.height).toFixed(2)}dvh)`; pose(); }; met();
+    $('#tourne', d).onclick = () => { const t = document.createElement('canvas'); t.width = c.height; t.height = c.width; const x = t.getContext('2d'); x.translate(t.width, 0); x.rotate(Math.PI / 2); x.drawImage(c, 0, 0); c = t; z = [0, 0, 1, 1]; met(); };
+    let g = null; const borne = v => Math.max(0, Math.min(1, v));
+    zone.onpointerdown = e => { e.preventDefault(); const q = e.target.dataset.c; g = { q: q === undefined ? -1 : +q, x: e.clientX, y: e.clientY, z: z.slice() }; zone.setPointerCapture(e.pointerId); };
+    zone.onpointermove = e => { if (!g) return; const b = toile.getBoundingClientRect(), dx = (e.clientX - g.x) / b.width, dy = (e.clientY - g.y) / b.height, o = g.z, m = .08;
+      if (g.q < 0) { const x = Math.max(-o[0], Math.min(1 - o[2], dx)), y = Math.max(-o[1], Math.min(1 - o[3], dy)); z = [o[0] + x, o[1] + y, o[2] + x, o[3] + y]; }
+      else { if (g.q % 2 === 0) z[0] = Math.min(borne(o[0] + dx), o[2] - m); else z[2] = Math.max(borne(o[2] + dx), o[0] + m); if (g.q < 2) z[1] = Math.min(borne(o[1] + dy), o[3] - m); else z[3] = Math.max(borne(o[3] + dy), o[1] + m); }
+      pose(); };
+    zone.onpointerup = zone.onpointercancel = () => { g = null; };
+  });
+  if (r !== 'ok') return null;
+  const o = document.createElement('canvas'), x = Math.round(z[0] * c.width), y = Math.round(z[1] * c.height); o.width = Math.round((z[2] - z[0]) * c.width); o.height = Math.round((z[3] - z[1]) * c.height); o.getContext('2d').drawImage(c, -x, -y); return o;
 }
 async function lisImages(fichiers, suivi) {
-  let t = [], apercus = [];
-  for (let i = 0; i < fichiers.length; i++) { const img = await chargeImage(fichiers[i]); apercus.push(reduit(img, 1400, .72)); suivi(`Lecture de l’image ${i + 1} sur ${fichiers.length}`, i / fichiers.length); t.push(await ocr(pourLecture(img), p => suivi(`Lecture de l’image ${i + 1} sur ${fichiers.length}`, (i + p) / fichiers.length))); }
-  return { texte: t.join('\n'), apercus, photos: [] };
+  const pages = [], t = []; for (let i = 0; i < fichiers.length; i++) { const c = await cadre(await chargeImage(fichiers[i]), i, fichiers.length); if (!c) throw err('', 'annule'); pages.push(c); }
+  for (let i = 0; i < pages.length; i++) { const m = `Lecture de l’image ${i + 1} sur ${pages.length}`; suivi(m, i / pages.length); t.push(await ocr(pourLecture(pages[i]), p => suivi(m, (i + p) / pages.length))); }
+  return { texte: t.join('\n'), apercus: pages.map(c => reduit(c, 1700, .68)), photos: [] };
 }
 async function lisWord(f) {
   await script('lib/mammoth.browser.min.js'); const buf = await f.arrayBuffer(); let t;
@@ -338,7 +398,7 @@ function pageAjouter() {
   vue.innerHTML = `<div class="page"><h1>${admin ? 'Ajouter' : 'Proposer'} une recette</h1>${admin ? (nbProp ? `<p><a class="btn" href="#/propositions">Voir les propositions reçues (${nbProp})</a></p>` : '') : '<p>Envoyez une recette sous la forme qui vous arrange. Elle rejoindra le livre une fois relue par un administrateur.</p>'}<div id="etat"></div>
   ${b && b.titre ? `<div class="bandeau"><span>Un brouillon vous attend : <b>${h(b.titre)}</b></span><span><button id="brOui">Reprendre</button> <button class="nu" id="brNon">Effacer</button></span></div>` : ''}
   <div class="portes">
-  <label class="porte"><b>Captures d’écran ou photos</b><span>Une ou plusieurs images, dans l’ordre de lecture</span><input type="file" id="fImg" accept="image/*" multiple></label>
+  <label class="porte"><b>Captures d’écran ou photos</b><span>Vous cadrez chaque image avant la lecture</span><input type="file" id="fImg" accept="image/*" multiple></label>
   <label class="porte"><b>Fichier Word ou PDF</b><span>Une recette par fichier</span><input type="file" id="fDoc" accept=".docx,.pdf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"></label>
   <button class="porte" id="colle"><b>Coller un texte</b><span>Copié d’un site ou d’un message</span></button>
   <button class="porte" id="main"><b>Écrire à la main</b><span>Une fiche vide à remplir</span></button></div>
@@ -347,7 +407,7 @@ function pageAjouter() {
   const traite = async f => {
     if (occupe) return; occupe = true; $$('.porte input,.porte').forEach(x => { x.disabled = true; }); etat('Ouverture', 0); $('#etat').scrollIntoView({ block: 'center' });
     try { const r = await f(etat); if (location.hash !== '#/ajouter') return; if (r.texte.replace(/\s/g, '').length < 20) { if (!admin && r.apercus.length) { brouillon = { ...neuve(), _apercus: r.apercus, _illisible: true }; location.hash = '#/nouvelle'; return; } throw err('Aucun texte lisible n’a été trouvé. Essayez avec une image plus nette' + (admin ? ', ou passez par Claude.' : ', ou collez le texte.')); } depuisTexte(r); }
-    catch (e) { console.error(e); if (location.hash === '#/ajouter') { pageAjouter(); $('#etat').innerHTML = `<div class="erreur">${h(e.code === undefined && !/[éèà’]/.test(e.message) ? 'La lecture a échoué. Réessayez, ou passez par « Coller un texte ».' : e.message)}</div>`; } } finally { occupe = false; }
+    catch (e) { if (e.code === 'annule') { if (location.hash === '#/ajouter') pageAjouter(); return; } console.error(e); if (location.hash === '#/ajouter') { pageAjouter(); $('#etat').innerHTML = `<div class="erreur">${h(e.code === undefined && !/[éèà’]/.test(e.message) ? 'La lecture a échoué. Réessayez, ou passez par « Coller un texte ».' : e.message)}</div>`; } } finally { occupe = false; }
   };
   $('#fImg').onchange = e => { const f = [...e.target.files]; if (f.length) traite(s => lisImages(f, s)); };
   $('#fDoc').onchange = e => { const f = e.target.files[0]; if (!f) return; traite(async s => /\.pdf$/i.test(f.name) || f.type === 'application/pdf' ? lisPdf(f, s) : /\.docx$/i.test(f.name) ? lisWord(f) : /\.txt$/i.test(f.name) ? { texte: await f.text(), apercus: [], photos: [] } : Promise.reject(err('Ce type de fichier n’est pas pris en charge. Utilisez un fichier .docx ou .pdf (un ancien .doc se réenregistre en .docx).'))); };
@@ -375,7 +435,7 @@ function pageForm(id) {
   vue.innerHTML = `<form class="page" id="form"><h1>${id ? 'Modifier la recette' : prop ? 'Votre proposition' : r._prop ? 'Recette proposée' : 'Nouvelle recette'}</h1>
   ${r._prop ? `<div class="bandeau"><span>Proposée par <b>${h(r._par)}</b>${r._mot ? ` : « ${h(r._mot)} »` : ''}</span></div>` : ''}${r._illisible ? '<div class="bandeau"><span>Le texte de l’image n’a pas pu être lu. Donnez au moins un titre : l’image sera envoyée avec votre proposition.</span></div>' : ''}
   ${r._plusieurs ? '<div class="bandeau"><span>Ce document contient plusieurs recettes. Seule la première a été reprise.</span></div>' : ''}
-  ${r._lu || (r._apercus || []).length ? `<details><summary>Vérifier avec l’original</summary>${(r._apercus || []).map((a, i) => `<img src="${a}" alt="Image importée ${i + 1}"><button type="button" class="nu" data-ap="${i}">Garder cette image comme photo</button>`).join('')}<p class="aide">Texte lu. Vous pouvez le corriger, puis relancer le tri entre ingrédients et étapes.</p><textarea id="lu" rows="10" aria-label="Texte lu">${h(r._lu || '')}</textarea><button type="button" id="relire" style="margin-top:8px">Refaire le tri</button></details>` : ''}
+  ${r._lu || (r._apercus || []).length ? `<details><summary>Vérifier avec l’original</summary>${(r._apercus || []).map((a, i) => `<img src="${a}" alt="Image importée ${i + 1}"><button type="button" class="nu" data-ap="${i}">Garder cette image comme photo</button>`).join('')}${(r._apercus || []).length ? `<div class="actions"><button type="button" id="recadre">Recadrer et relire</button>${admin ? '<button type="button" id="parClaude">Faire lire par Claude</button>' : ''}</div>` : ''}<p class="aide">Texte lu. Vous pouvez le corriger, puis relancer le tri entre ingrédients et étapes.</p><textarea id="lu" rows="10" aria-label="Texte lu">${h(r._lu || '')}</textarea><button type="button" id="relire" style="margin-top:8px">Refaire le tri</button></details>` : ''}
   ${champ('titre', 'Titre', r.titre, 'required autocomplete="off"')}${champ('sous', 'Sous-titre', r.sousTitre, 'autocomplete="off"')}
   <fieldset class="champ"><legend>Type de plat</legend><div class="choix" id="f-types">${M.TYPES.map(t => `<label><input type="checkbox" value="${h(t)}" ${r.types.includes(t) ? 'checked' : ''}><span>${h(t)}</span></label>`).join('')}</div></fieldset>
   <div class="deux">${champ('pers', 'Personnes', r.personnes)}${champ('prep', 'Préparation', r.temps.prep || '')}${champ('repos', 'Repos', r.temps.repos || '')}${champ('cuisson', 'Cuisson', r.temps.cuisson || '')}${champ('total', 'Temps total', r.temps.total || '')}</div>
@@ -400,6 +460,25 @@ function pageForm(id) {
   $('#choixP').onclick = async () => { const x = await choisitIngredients(principaux, false); if (x) { principaux = x; ingTouche = true; dessP(); memo(); } };
   $$('[data-ap]').forEach(b => { b.onclick = async () => { photos.push(allege(await chargeImage(r._apercus[+b.dataset.ap]))); dessV(); memo(); avis('Image ajoutée aux photos'); }; });
   if ($('#relire')) $('#relire').onclick = async () => { if (await demande('Refaire le tri ?', 'Le contenu de la fiche sera remplacé à partir du texte lu.', 'Refaire le tri')) { const { _lu, _illisible, ...reste } = suite(); depuisTexte({ texte: $('#lu').value, apercus: r._apercus, photos, suite: reste }); } };
+  const repart = (texte, apercus) => { const { _lu, _illisible, ...reste } = suite(); depuisTexte({ texte, apercus, photos, suite: reste }); };
+  if ($('#recadre')) $('#recadre').onclick = e => avecBouton(e.target, 'Lecture…', async () => {
+    const b = e.target; let x; try { x = await lisImages(r._apercus, (m, p) => { b.textContent = `Lecture… ${Math.round(p * 100)} %`; }); } catch (z) { if (z.code === 'annule') return; throw err('La lecture a échoué. Réessayez, ou passez par Claude.'); }
+    if (!$('#form')) return; if (x.texte.replace(/\s/g, '').length < 20) throw err('Aucun texte lisible dans cette zone. Essayez un autre cadrage.');
+    repart(x.texte, r._apercus); avis('Fiche remplie à nouveau');
+  });
+  if ($('#parClaude')) $('#parClaude').onclick = async () => {
+    let v = ''; const q = await dialogue(`<h2>Faire lire par Claude</h2><p><b>1.</b> Envoyez l’image à l’appli Claude. La consigne est copiée en même temps : collez-la dans le message.</p><button type="button" id="versClaude">Envoyer l’image à Claude</button><p style="margin-top:18px"><b>2.</b> Copiez la réponse de Claude et collez-la ici.</p><textarea id="rep" rows="7" aria-label="Réponse de Claude"></textarea><div class="fin"><button data-r="">Annuler</button><button class="fort" data-r="ok">Remplir la fiche</button></div>`, d => {
+      $('#rep', d).oninput = z => { v = z.target.value; };
+      const f = r._apercus.map((a, i) => new File([C.oct(a.split(',')[1])], `recette-${i + 1}.jpg`, TYPE_IMG));
+      $('#versClaude', d).onclick = () => {
+        const copie = navigator.clipboard ? navigator.clipboard.writeText(M.CONSIGNE).then(() => true, () => false) : Promise.resolve(false);
+        if (navigator.canShare && navigator.canShare({ files: f })) navigator.share({ files: f }).catch(() => 0);
+        else f.forEach(x => { const a = document.createElement('a'); a.href = URL.createObjectURL(x); a.download = x.name; a.click(); });
+        copie.then(o => { $('#versClaude', d).textContent = o ? 'Consigne copiée. Renvoyer l’image' : 'Renvoyer l’image'; if (!o) $('#versClaude', d).insertAdjacentHTML('afterend', `<textarea rows="5" readonly aria-label="Consigne à copier">${h(M.CONSIGNE)}</textarea>`); });
+      };
+    });
+    if (q === 'ok' && v.trim() && $('#form')) { repart(v, r._apercus); avis('Fiche remplie à nouveau'); }
+  };
   $('#annule').onclick = async () => { if (!id && (v('titre') || v('ing')) && !await demande('Abandonner cette recette ?', r._prop ? 'La proposition restera dans la liste. Vos corrections seront effacées.' : 'Ce que vous avez saisi sera effacé.', 'Abandonner', 'danger')) return; envoye = true; if (!id) { brouillon = null; if (!r._prop) ecrit(BROUILLON, null); } location.hash = id ? '#/r/' + id : r._prop ? '#/propositions' : '#/ajouter'; };
   $('#form').onsubmit = async e => {
     e.preventDefault(); const x = lis(), b = $('#ok');
@@ -435,7 +514,7 @@ async function boite(chemin, opt) {
   catch (e) { if ([401, 403, 404].includes(e.code)) throw err(moi.admin ? 'La boîte aux propositions ne répond plus : sa clé a sans doute expiré. Remplacez-la dans « Gérer », puis « Propositions ».' : 'La boîte aux propositions est fermée pour le moment. Prévenez un administrateur : votre recette reste en brouillon ici.', e.code); throw e; }
 }
 async function envoieProposition(x, r) {
-  const reduits = []; for (const a of (r._apercus || []).slice(0, 8)) reduits.push(reduit(await chargeImage(a), 1200, .6));
+  const reduits = []; for (const a of (r._apercus || []).slice(0, 8)) reduits.push(reduit(await chargeImage(a), 1700, .6));
   const kid = D.clePhoto, id = Date.now().toString(36) + '-' + [...C.hasard(6)].map(o => o.toString(36).padStart(2, '0')).join('') + '.' + kid;
   const t = await C.fermeJ(C.oct(D.clesPhotos[kid]), { recette: { ...x, photos: x.photos.slice(0, 6) }, apercus: reduits, lu: (r._lu || '').slice(0, 30000), mot: $('#f-mot') ? $('#f-mot').value.trim().slice(0, 1000) : '', par: moi.nom, le: new Date().toISOString() });
   for (let essai = 0; ; essai++) try { await boite('/contents/propositions/' + id + '.bin', { method: 'PUT', body: JSON.stringify({ message: 'Proposition', content: t }) }); return id; }
