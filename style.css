@@ -30,7 +30,7 @@ textarea{resize:vertical;min-height:90px}
 .cherche{position:sticky;top:0;background:var(--ecume);padding:8px 0 6px;z-index:4;margin:-8px 0 6px}
 .cherche input{border-color:var(--marine);border-width:2px;font-size:18px}
 .filtres{display:flex;gap:8px;margin-top:8px}
-.filtres button{flex:1;min-width:0;padding:10px 8px;font-size:15px}
+.filtres button{flex:1 1 auto;min-width:0;padding:10px 8px;font-size:15px}
 .filtres button.actif{background:var(--cire);border-color:var(--cire);color:var(--encre)}
 .filtres span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .compte{display:flex;justify-content:space-between;align-items:center;color:var(--gris);font-size:15px;min-height:40px;margin:0}
@@ -117,3 +117,4 @@ dialog .fin{position:sticky;bottom:-20px;background:#fff;padding:12px 0 20px;mar
  .photos{overflow:visible;margin:4pt 0 8pt}.photos img{height:40mm;max-width:85mm}
  .fiche ul.ing{columns:2;column-gap:10mm}.fiche ul.ing li{break-inside:avoid;margin-bottom:2pt}
 }
+main:focus-visible{outline:none}

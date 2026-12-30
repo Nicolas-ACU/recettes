@@ -3,6 +3,7 @@ const M = window.Moteur, C = window.Coffre, CLE = 'planque.admin', PORTE = 'plan
 const $ = (s, p) => (p || document).querySelector(s), $$ = (s, p) => [...(p || document).querySelectorAll(s)];
 const h = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const vue = $('#vue');
+let nbProp = 0; // propositions en attente, pour les administrateurs
 let D = null, admin = null, moi = null, kek = null, rev = 0, filtre = { q: '', type: '', ing: [], test: false }, scrollListe = 0, brouillon = null, occupe = false;
 
 const lit = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -16,7 +17,7 @@ async function envLocale() { try { const r = await (await caches.open('planque-d
 async function envLigne() { try { const r = await fetch(URL_DATA, { cache: 'no-cache' }); if (r.ok) { const e = await r.json(); if (Array.isArray(e.portes)) return e; } } catch (e) {} return null; }
 function installe(env, x) { D = prepare(x.data); moi = x.moi; rev = env.rev; const a = lit(CLE); admin = moi.admin && a && a.cle ? { ...a, nom: moi.nom } : null; majNav(); }
 async function oublie(message) {
-  D = moi = admin = kek = null; rev = 0; ecrit(PORTE, null); ecrit(CLE, null); ecrit(BROUILLON, null); brouillon = null; Object.values(photosVues).forEach(p => p.then(u => URL.revokeObjectURL(u), () => 0)); photosVues = {};
+  D = moi = admin = kek = null; rev = 0; ecrit(PORTE, null); ecrit(CLE, null); ecrit(BROUILLON, null); ecrit(ENVOIS, null); nbProp = 0; brouillon = null; Object.values(photosVues).forEach(p => p.then(u => URL.revokeObjectURL(u), () => 0)); photosVues = {};
   try { await caches.delete('planque-donnees'); await caches.delete('planque-photos'); } catch (e) {} majNav(); pageCode(message);
 }
 async function charge() {
@@ -28,6 +29,7 @@ async function charge() {
     const vide = !D; installe(net, x); garde(net); if (vide || !surFormulaire()) route();
   }
   if (!D) { vue.innerHTML = `<p class="attente">Le livre n’a pas pu être ouvert. Vérifiez la connexion internet, puis réessayez.</p><p style="text-align:center"><button onclick="location.reload()">Réessayer</button></p>`; return; }
+  if (admin) compteProps();
   if (admin) try { const r = await lireDepot(); if (r.env.rev > rev) { installe(r.env, r); garde(r.env); if (!surFormulaire()) route(); } } catch (e) { if (e.code === 401) avis('Votre clé GitHub n’est plus valable. Remettez-en une dans « Gérer ».'); }
 }
 function pageCode(message) {
@@ -59,7 +61,7 @@ function photosPage(paresse) {
   if (!paresse || !('IntersectionObserver' in window)) return Promise.all(im.map(montre));
   guetteur = new IntersectionObserver(l => l.forEach(x => { if (x.isIntersecting) { guetteur.unobserve(x.target); montre(x.target); } }), { rootMargin: '400px' }); im.forEach(i => guetteur.observe(i));
 }
-const surFormulaire = () => /^#\/(modifier|nouvelle|ajouter|carnet-modifier)/.test(location.hash);
+const surFormulaire = () => !(location.hash === '#/ajouter' && !occupe && !$('#dial').open) && /^#\/(modifier|nouvelle|ajouter|carnet-modifier|propositions|boite|acces)/.test(location.hash);
 function prepare(d) {
   d.corbeille = d.corbeille || [];
   d.recettes.forEach(r => { Object.defineProperty(r, '_t', { value: M.norm(r.titre), configurable: true }); Object.defineProperty(r, '_x', { value: M.norm([r.sousTitre, r.principaux.join(' '), r.types.join(' '), r.ingredients].join(' ')), configurable: true }); });
@@ -159,6 +161,7 @@ const pour = p => p ? (/^[\d\s–àaou-]+$/.test(p) ? `${p} personne${p.trim() =
 
 /* ---------- liste et recherche ---------- */
 function cherche() {
+  if (/^\s*a tester\s*$/.test(M.norm(filtre.q))) { const r = D.recettes.filter(x => x.statut === 'test'); return { r, tri: true }; }
   const mots = M.norm(filtre.q).split(/[^a-z0-9]+/).filter(m => m && !['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'a', 'au', 'aux', 'et'].includes(m)).map(m => m.length > 3 ? m.replace(/[sx]$/, '') : m);
   let r = D.recettes.filter(x => (!filtre.type || x.types.includes(filtre.type)) && (!filtre.test || x.statut === 'test') && filtre.ing.every(i => x.principaux.includes(i)));
   if (mots.length) {
@@ -174,17 +177,17 @@ function dessineListe() {
   $('#bType').className = f.type ? 'actif' : ''; $('#bType').innerHTML = `<span>${h(f.type || 'Type de plat')}</span>`;
   $('#bIng').className = f.ing.length ? 'actif' : ''; $('#bIng').innerHTML = `<span>${h(f.ing.length ? f.ing.join(' + ') : 'Ingrédients')}</span>`;
   const nt = D.recettes.filter(x => x.statut === 'test').length;
-  $('#bTest').className = f.test ? 'actif' : ''; $('#bTest').hidden = !nt && !f.test; $('#bTest').innerHTML = `<span>À tester (${nt})</span>`;
+  $('#bTest').className = f.test ? 'actif' : ''; $('#bTest').setAttribute('aria-pressed', f.test); $('#bTest').innerHTML = `<span>À tester (${nt})</span>`;
   $('#compte').innerHTML = `<span>${r.length} recette${r.length > 1 ? 's' : ''}</span>${actif ? '<button class="nu" id="efface">Tout afficher</button>' : ''}`;
   if (actif) $('#efface').onclick = () => { filtre = { q: '', type: '', ing: [], test: false }; $('#q').value = ''; dessineListe(); };
   let o = '';
-  if (!r.length) o = `<p class="vide">Aucune recette ne correspond.${f.ing.length > 1 ? ' Essayez avec un ingrédient de moins.' : ''}</p>`;
+  if (!r.length) o = `<p class="vide">${f.test && !f.q && !f.type && !f.ing.length ? 'Aucune recette à tester pour l’instant.' : 'Aucune recette ne correspond.'}${f.ing.length > 1 ? ' Essayez avec un ingrédient de moins.' : ''}</p>`;
   else if (tri || f.type) o = `<ul class="lignes">${r.map(ligne).join('')}</ul>`;
   else M.TYPES.concat('').forEach(t => { const g = r.filter(x => (x.types[0] || '') === t || (t === '' && !M.TYPES.includes(x.types[0]))); if (g.length) o += `<h2 class="groupe">${h(t || 'Autres')}</h2><ul class="lignes">${g.map(ligne).join('')}</ul>`; });
   $('#res').innerHTML = o; photosPage(true);
 }
 function pageListe() {
-  vue.innerHTML = `<div class="cherche"><input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="Titre ou ingrédient" aria-label="Chercher par titre ou ingrédient"><div class="filtres"><button id="bType"></button><button id="bIng"></button><button id="bTest"></button></div></div><p class="compte" id="compte"></p><div id="res"></div>`;
+  vue.innerHTML = `<div class="cherche"><input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="Titre ou ingrédient" aria-label="Chercher par titre ou ingrédient"><div class="filtres"><button id="bType"></button><button id="bIng"></button><button id="bTest"></button></div></div>${admin && nbProp ? `<a class="bandeau" style="text-decoration:none;color:inherit" href="#/propositions"><span><b>${nbProp} recette${nbProp > 1 ? 's' : ''} proposée${nbProp > 1 ? 's' : ''}</b> par la famille</span><span style="text-decoration:underline">Examiner</span></a>` : ''}<p class="compte" id="compte"></p><div id="res"></div>`;
   const q = $('#q'); q.value = filtre.q; let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { filtre.q = q.value; dessineListe(); }, 90); };
   q.onkeydown = e => { if (e.key === 'Enter') q.blur(); };
   $('#bTest').onclick = () => { filtre.test = !filtre.test; dessineListe(); };
@@ -225,7 +228,7 @@ function pageFiche(id) {
   ${r.photos.length ? `<div class="photos">${r.photos.map(p => balise(p, r.titre)).join('')}</div>` : ''}
   ${r.intro ? texte(r.intro) : ''}
   ${r.ingredients ? `<h2>Ingrédients</h2>${texte(r.ingredients, true)}` : ''}${r.recette ? `<h2>Recette</h2>${texte(r.recette)}` : ''}${r.astuces ? `<h2>Astuces et variantes</h2>${texte(r.astuces)}` : ''}
-  ${r.par ? `<p class="pied">Dernière modification par ${h(r.par)}, le ${new Date(r.maj).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}</p>` : ''}</article>`;
+  ${r.proposePar ? `<p class="pied">Proposée par ${h(r.proposePar)}</p>` : ''}${r.par ? `<p class="pied">Dernière modification par ${h(r.par)}, le ${new Date(r.maj).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}</p>` : ''}</article>`;
   $('#imprime').onclick = imprime; photosPage();
   $('#partage').onclick = async () => { const d = { title: r.titre, text: r.titre, url: location.href }; try { if (navigator.share) await navigator.share(d); else { await navigator.clipboard.writeText(d.url); avis('Lien copié'); } } catch (e) { if (e.name !== 'AbortError') avis('Le partage n’a pas fonctionné'); } };
   if (!admin) return;
@@ -330,47 +333,49 @@ async function lisPdf(f, suivi) {
   return { texte: t, apercus, photos: [] };
 }
 function pageAjouter() {
-  if (!admin) { location.hash = '#/gerer'; return; }
-  const b = lit(BROUILLON);
-  vue.innerHTML = `<div class="page"><h1>Ajouter une recette</h1><div id="etat"></div>
+  if (!admin && !propose()) { location.hash = '#/gerer'; return; }
+  const b = lit(BROUILLON), envois = admin ? [] : lit(ENVOIS, []);
+  vue.innerHTML = `<div class="page"><h1>${admin ? 'Ajouter' : 'Proposer'} une recette</h1>${admin ? (nbProp ? `<p><a class="btn" href="#/propositions">Voir les propositions reçues (${nbProp})</a></p>` : '') : '<p>Envoyez une recette sous la forme qui vous arrange. Elle rejoindra le livre une fois relue par un administrateur.</p>'}<div id="etat"></div>
   ${b && b.titre ? `<div class="bandeau"><span>Un brouillon vous attend : <b>${h(b.titre)}</b></span><span><button id="brOui">Reprendre</button> <button class="nu" id="brNon">Effacer</button></span></div>` : ''}
   <div class="portes">
   <label class="porte"><b>Captures d’écran ou photos</b><span>Une ou plusieurs images, dans l’ordre de lecture</span><input type="file" id="fImg" accept="image/*" multiple></label>
   <label class="porte"><b>Fichier Word ou PDF</b><span>Une recette par fichier</span><input type="file" id="fDoc" accept=".docx,.pdf,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"></label>
-  <button class="porte" id="colle"><b>Coller un texte</b><span>Copié d’un site, d’un message ou d’une réponse de Claude</span></button>
+  <button class="porte" id="colle"><b>Coller un texte</b><span>Copié d’un site ou d’un message</span></button>
   <button class="porte" id="main"><b>Écrire à la main</b><span>Une fiche vide à remplir</span></button></div>
-  <h2>Une image difficile à lire ?</h2><p>Pour une photo de magazine, une page en colonnes ou une recette manuscrite, passez par Claude : copiez la consigne, collez-la dans Claude avec l’image, puis rapportez sa réponse ici avec « Coller un texte ».</p><button id="consigne">Copier la consigne</button></div>`;
+  ${admin ? '' : `${envois.length ? `<h2>Mes propositions</h2><ul class="lignes">${envois.map(e => { const r = D.recettes.find(x => x.prop === e.id); return `<li style="padding:10px 0;border-bottom:1px solid var(--trait)"><b>${r ? `<a style="all:unset;cursor:pointer;text-decoration:underline" href="#/r/${h(r.id)}">${h(r.titre)}</a>` : h(e.titre)}</b><small>${r ? (r.statut === 'ok' ? 'Dans le livre' : 'Dans le livre, à tester') : 'Envoyée'} le ${new Date(r ? r.maj : e.le).toLocaleDateString('fr-FR')}</small></li>`; }).join('')}</ul>` : ''}</div>`}${admin ? `<h2>Une image difficile à lire ?</h2><p>Pour une photo de magazine, une page en colonnes ou une recette manuscrite, passez par Claude : copiez la consigne, collez-la dans Claude avec l’image, puis rapportez sa réponse ici avec « Coller un texte ».</p><button id="consigne">Copier la consigne</button></div>` : ''}`;
   const etat = (m, p) => { $('#etat').innerHTML = `<div class="bandeau" style="display:block"><p style="margin:0 0 8px">${h(m)}…</p><progress max="1" value="${p || 0}"></progress></div>`; };
   const traite = async f => {
     if (occupe) return; occupe = true; $$('.porte input,.porte').forEach(x => { x.disabled = true; }); etat('Ouverture', 0); $('#etat').scrollIntoView({ block: 'center' });
-    try { const r = await f(etat); if (location.hash !== '#/ajouter') return; if (r.texte.replace(/\s/g, '').length < 20) throw err('Aucun texte lisible n’a été trouvé. Essayez avec une image plus nette, ou passez par Claude.'); depuisTexte(r); }
+    try { const r = await f(etat); if (location.hash !== '#/ajouter') return; if (r.texte.replace(/\s/g, '').length < 20) { if (!admin && r.apercus.length) { brouillon = { ...neuve(), _apercus: r.apercus, _illisible: true }; location.hash = '#/nouvelle'; return; } throw err('Aucun texte lisible n’a été trouvé. Essayez avec une image plus nette' + (admin ? ', ou passez par Claude.' : ', ou collez le texte.')); } depuisTexte(r); }
     catch (e) { console.error(e); if (location.hash === '#/ajouter') { pageAjouter(); $('#etat').innerHTML = `<div class="erreur">${h(e.code === undefined && !/[éèà’]/.test(e.message) ? 'La lecture a échoué. Réessayez, ou passez par « Coller un texte ».' : e.message)}</div>`; } } finally { occupe = false; }
   };
   $('#fImg').onchange = e => { const f = [...e.target.files]; if (f.length) traite(s => lisImages(f, s)); };
   $('#fDoc').onchange = e => { const f = e.target.files[0]; if (!f) return; traite(async s => /\.pdf$/i.test(f.name) || f.type === 'application/pdf' ? lisPdf(f, s) : /\.docx$/i.test(f.name) ? lisWord(f) : /\.txt$/i.test(f.name) ? { texte: await f.text(), apercus: [], photos: [] } : Promise.reject(err('Ce type de fichier n’est pas pris en charge. Utilisez un fichier .docx ou .pdf (un ancien .doc se réenregistre en .docx).'))); };
   $('#colle').onclick = async () => { let v = ''; const r = await dialogue(`<h2>Coller un texte</h2><textarea id="ctx" rows="12" placeholder="Titre, ingrédients, préparation…" aria-label="Texte de la recette"></textarea><div class="fin"><button data-r="">Annuler</button><button class="fort" data-r="ok">Continuer</button></div>`, d => { const t = $('#ctx', d); t.oninput = () => { v = t.value; }; t.focus(); }); if (r === 'ok' && v.trim()) depuisTexte({ texte: v, apercus: [], photos: [] }); };
   $('#main').onclick = () => { brouillon = neuve(); location.hash = '#/nouvelle'; };
-  $('#consigne').onclick = async () => { try { await navigator.clipboard.writeText(M.CONSIGNE); avis('Consigne copiée'); } catch (e) { dialogue(`<h2>Consigne à copier</h2><textarea rows="14">${h(M.CONSIGNE)}</textarea><div class="fin"><button class="fort" data-r="ok">Fermer</button></div>`); } };
+  if ($('#consigne')) $('#consigne').onclick = async () => { try { await navigator.clipboard.writeText(M.CONSIGNE); avis('Consigne copiée'); } catch (e) { dialogue(`<h2>Consigne à copier</h2><textarea rows="14">${h(M.CONSIGNE)}</textarea><div class="fin"><button class="fort" data-r="ok">Fermer</button></div>`); } };
   if ($('#brOui')) { $('#brOui').onclick = () => { brouillon = b; location.hash = '#/nouvelle'; }; $('#brNon').onclick = () => { ecrit(BROUILLON, null); pageAjouter(); }; }
 }
 const neuve = () => ({ id: '', titre: '', sousTitre: '', types: [], principaux: [], personnes: '', temps: {}, intro: '', ingredients: '', recette: '', astuces: '', photos: [], statut: 'test' });
 function depuisTexte(s) {
   const l = M.lireTexte(s.texte), r = Object.assign(neuve(), { titre: l.titre, sousTitre: l.sousTitre, types: l.types, personnes: l.personnes, temps: l.temps, intro: l.intro, ingredients: l.ingredients, recette: l.recette, astuces: l.astuces, photos: s.photos || [] });
-  r.principaux = M.ingredientsPrincipaux(r); r._lu = s.texte.trim(); r._apercus = s.apercus || []; r._plusieurs = l.plusieurs; brouillon = r;
+  r.principaux = M.ingredientsPrincipaux(r); r._lu = s.texte.trim(); r._apercus = s.apercus || []; r._plusieurs = l.plusieurs; Object.assign(r, s.suite); brouillon = r;
   if (location.hash === '#/nouvelle') pageForm(); else location.hash = '#/nouvelle';
 }
 
 /* ---------- formulaire ---------- */
 function pageForm(id) {
-  if (!admin) { location.hash = '#/gerer'; return; }
+  const prop = !admin && !id && propose();
+  if (!admin && !prop) { location.hash = '#/gerer'; return; }
   const orig = id ? trouve(id) : null; if (id && !orig) { location.hash = '#/'; return; }
   const r = orig ? JSON.parse(JSON.stringify(orig)) : (brouillon || lit(BROUILLON) || neuve()), majOrig = orig ? orig.maj : null;
   let photos = r.photos.slice(), principaux = r.principaux.slice(), ingTouche = !!orig, envoye = false;
   const champ = (k, l, v, o = '') => `<div class="champ"><label for="f-${k}">${l}</label><input id="f-${k}" value="${h(v)}" ${o}></div>`;
   const zone = (k, l, v, n, a) => `<div class="champ"><label for="f-${k}">${l}</label><textarea id="f-${k}" rows="${Math.min(22, Math.max(n, (v || '').split('\n').reduce((s, x) => s + 1 + Math.floor(x.length / 46), 0) + 1))}">${h(v)}</textarea>${a ? `<p class="aide">${a}</p>` : ''}</div>`;
-  vue.innerHTML = `<form class="page" id="form"><h1>${id ? 'Modifier la recette' : 'Nouvelle recette'}</h1>
+  vue.innerHTML = `<form class="page" id="form"><h1>${id ? 'Modifier la recette' : prop ? 'Votre proposition' : r._prop ? 'Recette proposée' : 'Nouvelle recette'}</h1>
+  ${r._prop ? `<div class="bandeau"><span>Proposée par <b>${h(r._par)}</b>${r._mot ? ` : « ${h(r._mot)} »` : ''}</span></div>` : ''}${r._illisible ? '<div class="bandeau"><span>Le texte de l’image n’a pas pu être lu. Donnez au moins un titre : l’image sera envoyée avec votre proposition.</span></div>' : ''}
   ${r._plusieurs ? '<div class="bandeau"><span>Ce document contient plusieurs recettes. Seule la première a été reprise.</span></div>' : ''}
-  ${r._lu ? `<details><summary>Vérifier avec l’original</summary>${(r._apercus || []).map((a, i) => `<img src="${a}" alt="Image importée ${i + 1}"><button type="button" class="nu" data-ap="${i}">Garder cette image comme photo</button>`).join('')}<p class="aide">Texte lu. Vous pouvez le corriger, puis relancer le tri entre ingrédients et étapes.</p><textarea id="lu" rows="10" aria-label="Texte lu">${h(r._lu)}</textarea><button type="button" id="relire" style="margin-top:8px">Refaire le tri</button></details>` : ''}
+  ${r._lu || (r._apercus || []).length ? `<details><summary>Vérifier avec l’original</summary>${(r._apercus || []).map((a, i) => `<img src="${a}" alt="Image importée ${i + 1}"><button type="button" class="nu" data-ap="${i}">Garder cette image comme photo</button>`).join('')}<p class="aide">Texte lu. Vous pouvez le corriger, puis relancer le tri entre ingrédients et étapes.</p><textarea id="lu" rows="10" aria-label="Texte lu">${h(r._lu || '')}</textarea><button type="button" id="relire" style="margin-top:8px">Refaire le tri</button></details>` : ''}
   ${champ('titre', 'Titre', r.titre, 'required autocomplete="off"')}${champ('sous', 'Sous-titre', r.sousTitre, 'autocomplete="off"')}
   <fieldset class="champ"><legend>Type de plat</legend><div class="choix" id="f-types">${M.TYPES.map(t => `<label><input type="checkbox" value="${h(t)}" ${r.types.includes(t) ? 'checked' : ''}><span>${h(t)}</span></label>`).join('')}</div></fieldset>
   <div class="deux">${champ('pers', 'Personnes', r.personnes)}${champ('prep', 'Préparation', r.temps.prep || '')}${champ('repos', 'Repos', r.temps.repos || '')}${champ('cuisson', 'Cuisson', r.temps.cuisson || '')}${champ('total', 'Temps total', r.temps.total || '')}</div>
@@ -378,14 +383,15 @@ function pageForm(id) {
   <div class="champ"><label id="lp">Ingrédients principaux, pour la recherche</label><p id="pp" style="margin:0 0 8px"></p><button type="button" id="choixP" aria-describedby="lp">Choisir</button></div>
   ${zone('rec', 'Recette', r.recette, 8, 'Une étape par ligne.')}${zone('ast', 'Astuces et variantes', r.astuces, 3)}
   <div class="champ"><label id="lph">Photos</label><div class="vignettes" id="vig"></div><button type="button" id="f-photo">Ajouter une photo</button></div>
-  <fieldset class="champ"><legend>État</legend><div class="choix"><label><input type="radio" name="st" value="test" ${r.statut === 'test' ? 'checked' : ''}><span>À tester</span></label><label><input type="radio" name="st" value="ok" ${r.statut === 'ok' ? 'checked' : ''}><span>Validée</span></label></div></fieldset>
-  <div class="barre-form"><button type="button" id="annule">Annuler</button><button class="fort" id="ok">Enregistrer</button></div></form>`;
+  ${prop ? zone('mot', 'Un mot pour les administrateurs (facultatif)', r._mot || '', 2) : `<fieldset class="champ"><legend>État</legend><div class="choix"><label><input type="radio" name="st" value="test" ${r.statut === 'test' ? 'checked' : ''}><span>À tester</span></label><label><input type="radio" name="st" value="ok" ${r.statut === 'ok' ? 'checked' : ''}><span>Validée</span></label></div></fieldset>`}
+  <div class="barre-form"><button type="button" id="annule">Annuler</button><button class="fort" id="ok">${prop ? 'Envoyer la proposition' : r._prop ? 'Ajouter au livre' : 'Enregistrer'}</button></div></form>`;
   const v = k => $('#f-' + k).value.replace(/\r/g, '').split('\n').map(l => l.trimEnd()).join('\n').trim();
-  const lis = () => ({ titre: v('titre'), sousTitre: v('sous'), types: $$('#f-types input:checked').map(i => i.value), principaux, personnes: v('pers'), temps: Object.fromEntries([['prep', v('prep')], ['repos', v('repos')], ['cuisson', v('cuisson')], ['total', v('total')]].filter(x => x[1])), intro: v('intro'), ingredients: v('ing').split('\n').map(l => l.replace(/^[-•] ?/, '')).join('\n'), recette: v('rec'), astuces: v('ast'), photos, statut: $('input[name=st]:checked').value });
+  const lis = () => ({ titre: v('titre'), sousTitre: v('sous'), types: $$('#f-types input:checked').map(i => i.value), principaux, personnes: v('pers'), temps: Object.fromEntries([['prep', v('prep')], ['repos', v('repos')], ['cuisson', v('cuisson')], ['total', v('total')]].filter(x => x[1])), intro: v('intro'), ingredients: v('ing').split('\n').map(l => l.replace(/^[-•] ?/, '')).join('\n'), recette: v('rec'), astuces: v('ast'), photos, statut: prop ? 'test' : $('input[name=st]:checked').value });
   const dessP = () => { $('#pp').textContent = principaux.join(', ') || 'Aucun pour l’instant'; };
   const dessV = () => { $('#vig').innerHTML = photos.map((p, i) => `<figure>${balise(p, 'Photo ' + (i + 1))}<button type="button" data-x="${i}">Retirer</button></figure>`).join(''); photosPage(); };
+  const suite = () => ({ _lu: r._lu, _prop: r._prop, _par: r._par, _illisible: r._illisible, _mot: prop ? v('mot') : r._mot });
   dessP(); dessV();
-  let t; const memo = () => { if (id) return; clearTimeout(t); t = setTimeout(() => { if (envoye || !$('#form')) return; const x = { ...neuve(), ...lis(), _lu: r._lu }; brouillon = { ...x, _apercus: r._apercus }; if (!ecrit(BROUILLON, x)) ecrit(BROUILLON, { ...x, photos: [] }); }, 500); };
+  let t; const memo = () => { if (id) return; clearTimeout(t); t = setTimeout(() => { if (envoye || !$('#form')) return; const x = { ...neuve(), ...lis(), ...suite() }; brouillon = { ...x, _apercus: r._apercus }; if (r._prop) return; if (!ecrit(BROUILLON, x)) ecrit(BROUILLON, { ...x, photos: [] }); }, 500); };
   const auto = () => { if (!ingTouche) { const x = lis(); principaux = M.ingredientsPrincipaux(x); dessP(); } };
   $('#form').oninput = e => { if (e.target.id === 'f-ing' || e.target.id === 'f-titre') auto(); memo(); };
   memo();
@@ -393,13 +399,17 @@ function pageForm(id) {
   $('#f-photo').onclick = async () => { const l = await prendPhotos(); if (!l.length) return; photos.push(...l.map(x => x.url)); dessV(); memo(); };
   $('#choixP').onclick = async () => { const x = await choisitIngredients(principaux, false); if (x) { principaux = x; ingTouche = true; dessP(); memo(); } };
   $$('[data-ap]').forEach(b => { b.onclick = async () => { photos.push(allege(await chargeImage(r._apercus[+b.dataset.ap]))); dessV(); memo(); avis('Image ajoutée aux photos'); }; });
-  if ($('#relire')) $('#relire').onclick = async () => { if (await demande('Refaire le tri ?', 'Le contenu de la fiche sera remplacé à partir du texte lu.', 'Refaire le tri')) depuisTexte({ texte: $('#lu').value, apercus: r._apercus, photos }); };
-  $('#annule').onclick = async () => { if (!id && (v('titre') || v('ing')) && !await demande('Abandonner cette recette ?', 'Ce que vous avez saisi sera effacé.', 'Abandonner', 'danger')) return; envoye = true; if (!id) { brouillon = null; ecrit(BROUILLON, null); } location.hash = id ? '#/r/' + id : '#/ajouter'; };
+  if ($('#relire')) $('#relire').onclick = async () => { if (await demande('Refaire le tri ?', 'Le contenu de la fiche sera remplacé à partir du texte lu.', 'Refaire le tri')) { const { _lu, _illisible, ...reste } = suite(); depuisTexte({ texte: $('#lu').value, apercus: r._apercus, photos, suite: reste }); } };
+  $('#annule').onclick = async () => { if (!id && (v('titre') || v('ing')) && !await demande('Abandonner cette recette ?', r._prop ? 'La proposition restera dans la liste. Vos corrections seront effacées.' : 'Ce que vous avez saisi sera effacé.', 'Abandonner', 'danger')) return; envoye = true; if (!id) { brouillon = null; if (!r._prop) ecrit(BROUILLON, null); } location.hash = id ? '#/r/' + id : r._prop ? '#/propositions' : '#/ajouter'; };
   $('#form').onsubmit = async e => {
     e.preventDefault(); const x = lis(), b = $('#ok');
     if (!x.titre) { $('#f-titre').focus(); return; }
-    if (!x.types.length) { await alerte('Il manque le type de plat', 'Choisissez au moins un type : il sert à retrouver la recette.'); $('#f-types').scrollIntoView({ block: 'center' }); return; }
-    const jumelle = !id && D.recettes.find(y => M.norm(y.titre) === M.norm(x.titre)); if (jumelle && !await demande('Une recette porte déjà ce titre', `« ${jumelle.titre} » est déjà dans le livre. Ajouter celle-ci quand même ?`, 'Ajouter quand même')) return;
+    if (!prop && !x.types.length) { await alerte('Il manque le type de plat', 'Choisissez au moins un type : il sert à retrouver la recette.'); $('#f-types').scrollIntoView({ block: 'center' }); return; }
+    const jumelle = !id && D.recettes.find(y => M.norm(y.titre) === M.norm(x.titre)); if (jumelle && !await demande('Une recette porte déjà ce titre', `« ${jumelle.titre} » est déjà dans le livre. ${prop ? 'Envoyer' : 'Ajouter'} celle-ci quand même ?`, prop ? 'Envoyer quand même' : 'Ajouter quand même')) return;
+    if (prop) { avecBouton(b, 'Envoi…', async () => {
+      const id = await envoieProposition(x, r); envoye = true; brouillon = null; ecrit(BROUILLON, null); ecrit(ENVOIS, [{ id, titre: x.titre, le: new Date().toISOString() }, ...lit(ENVOIS, [])].slice(0, 30));
+      location.hash = '#/ajouter'; setTimeout(() => previens(x.titre), 60);
+    }); return; }
     avecBouton(b, 'Enregistrement…', async () => {
       const base = M.norm(x.titre).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'recette'; let nid = id || base;
       for (let i = 0; i < photos.length; i++) if (photos[i].startsWith('data:')) { b.textContent = 'Envoi des photos…'; photos[i] = await publiePhoto(photos[i]); }
@@ -407,20 +417,94 @@ function pageForm(id) {
       const change = d => {
         const n = { ...x, photos: photos.slice(), maj: new Date().toISOString(), par: admin.nom };
         if (id) { const i = d.recettes.findIndex(y => y.id === id); if (i < 0) throw err('Cette recette a été supprimée entre-temps. Récupérez-la dans la corbeille avant de la modifier.'); if (d.recettes[i].maj !== majOrig && !ecrase) throw err(d.recettes[i].par || 'Quelqu’un', 'conflit'); d.recettes[i] = { ...d.recettes[i], ...n }; }
-        else { const pris = new Set(d.recettes.concat(d.corbeille).map(y => y.id)); nid = base; let k = 2; while (pris.has(nid)) nid = base + '-' + k++; d.recettes.push({ id: nid, rubrique: '', ...n }); }
+        else { if (r._prop && d.recettes.concat(d.corbeille).some(y => y.prop === r._prop)) throw err('Cette proposition vient d’être traitée par l’autre administrateur.'); const pris = new Set(d.recettes.concat(d.corbeille).map(y => y.id)); nid = base; let k = 2; while (pris.has(nid)) nid = base + '-' + k++; d.recettes.push({ id: nid, rubrique: '', ...n, ...(r._prop ? { prop: r._prop, proposePar: r._par } : {}) }); }
       };
       const msg = `${id ? 'modifie' : 'ajoute'} « ${x.titre} »`;
       try { await publie(msg, change); } catch (e2) { if (e2.code !== 'conflit') throw e2; if (!await demande('Recette modifiée entre-temps', `${e2.message} a enregistré des changements pendant que vous écriviez. Remplacer par votre version ?`, 'Remplacer')) return; ecrase = true; await publie(msg, change); }
-      envoye = true; if (!id) { brouillon = null; ecrit(BROUILLON, null); }
+      envoye = true; if (!id) { brouillon = null; if (!r._prop) ecrit(BROUILLON, null); }
+      if (r._prop) { nbProp = Math.max(0, nbProp - 1); majNav(); retireProposition(r._prop).catch(() => 0); }
       avis('Recette enregistrée. La famille la verra d’ici une à deux minutes.'); location.hash = '#/r/' + nid;
     });
   };
 }
 
+/* ---------- propositions de la famille : un dépôt séparé, dont la clé n'ouvre rien d'autre ---------- */
+const ENVOIS = 'planque.envois', propose = () => !!(D && moi && !moi.admin && D.boite), IMG_OK = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
+async function boite(chemin, opt) {
+  try { return await gh(chemin, opt, D.boite); }
+  catch (e) { if ([401, 403, 404].includes(e.code)) throw err(moi.admin ? 'La boîte aux propositions ne répond plus : sa clé a sans doute expiré. Remplacez-la dans « Gérer », puis « Propositions ».' : 'La boîte aux propositions est fermée pour le moment. Prévenez un administrateur : votre recette reste en brouillon ici.', e.code); throw e; }
+}
+async function envoieProposition(x, r) {
+  const reduits = []; for (const a of (r._apercus || []).slice(0, 8)) reduits.push(reduit(await chargeImage(a), 1200, .6));
+  const kid = D.clePhoto, id = Date.now().toString(36) + '-' + [...C.hasard(6)].map(o => o.toString(36).padStart(2, '0')).join('') + '.' + kid;
+  const t = await C.fermeJ(C.oct(D.clesPhotos[kid]), { recette: { ...x, photos: x.photos.slice(0, 6) }, apercus: reduits, lu: (r._lu || '').slice(0, 30000), mot: $('#f-mot') ? $('#f-mot').value.trim().slice(0, 1000) : '', par: moi.nom, le: new Date().toISOString() });
+  for (let essai = 0; ; essai++) try { await boite('/contents/propositions/' + id + '.bin', { method: 'PUT', body: JSON.stringify({ message: 'Proposition', content: t }) }); return id; }
+  catch (e) { if ((e.code === 409 || e.code === 422) && essai < 4) { await new Promise(k => setTimeout(k, 500 + 500 * essai)); continue; } throw e; }
+}
+async function previens(titre) {
+  const r = await dialogue(`<h2>Proposition envoyée</h2><p>Merci ! « ${h(titre)} » attend la relecture d’un administrateur.</p><p>L’appli ne les alerte pas quand elle est fermée : vous pouvez les prévenir par message.</p><div class="fin"><button data-r="">Fermer</button><button class="fort" data-r="ok">Les prévenir</button></div>`);
+  if (r !== 'ok') return; const m = `Je viens de proposer une recette pour La Planque : « ${titre} ». ${adresse()}`;
+  try { if (navigator.share) await navigator.share({ text: m }); else { await navigator.clipboard.writeText(m); avis('Message copié'); } } catch (e) { if (e.name !== 'AbortError') avis('Le partage n’a pas fonctionné'); }
+}
+async function listeProps() {
+  let l; try { l = await gh('/contents/propositions', {}, D.boite); } catch (e) { if (e.code !== 404) return boite('/contents/propositions'); await boite(''); return []; } // dossier absent : la boîte est vide
+  const faites = new Set(D.recettes.concat(D.corbeille).map(r => r.prop).filter(Boolean));
+  return l.filter(f => /\.bin$/.test(f.name)).map(f => ({ id: f.name.slice(0, -4), sha: f.sha })).filter(f => { if (!faites.has(f.id)) return true; retireProposition(f.id, f.sha).catch(() => 0); return false; });
+}
+async function retireProposition(id, sha) {
+  const c = '/contents/propositions/' + id + '.bin'; if (!sha) sha = (await boite(c)).sha;
+  await boite(c, { method: 'DELETE', body: JSON.stringify({ message: 'Proposition traitée', sha }) });
+}
+async function compteProps() {
+  if (!admin || !D.boite) { nbProp = 0; majNav(); return; }
+  try { const n = (await listeProps()).length; if (n !== nbProp) { nbProp = n; majNav(); if (!location.hash.replace(/^#\/?/, '') && document.activeElement !== $('#q')) pageListe(); } } catch (e) {}
+}
+async function lisProposition(f) {
+  const k = D.clesPhotos[f.id.split('.')[1]]; if (!k) throw new Error('clé');
+  const b = await boite('/git/blobs/' + f.sha), p = await C.ouvreJ(C.oct(k), b.content), r = p.recette || {}, t = x => typeof x === 'string' ? x.slice(0, 30000) : '';
+  const o = neuve(); for (const c of ['titre', 'sousTitre', 'personnes', 'intro', 'ingredients', 'recette', 'astuces']) o[c] = t(r[c]);
+  for (const c of ['prep', 'repos', 'cuisson', 'total']) if (r.temps && t(r.temps[c])) o.temps[c] = t(r.temps[c]);
+  o.types = M.TYPES.filter(x => (r.types || []).includes(x)); o.principaux = (r.principaux || []).map(t).filter(Boolean).slice(0, 20); o.photos = (r.photos || []).filter(x => IMG_OK.test(x));
+  return Object.assign(o, { _prop: f.id, _sha: f.sha, _par: t(p.par), _mot: t(p.mot), _lu: t(p.lu), _le: t(p.le), _apercus: (p.apercus || []).filter(x => IMG_OK.test(x)) });
+}
+async function pagePropositions() {
+  if (!admin) { location.hash = '#/gerer'; return; } if (!D.boite) { location.hash = '#/boite'; return; }
+  const tete = '<p class="retour"><a href="#/gerer">Retour</a></p><h1>Recettes proposées</h1>';
+  vue.innerHTML = `<div class="page">${tete}<p class="attente">Ouverture de la boîte…</p></div>`;
+  let l = [], rate = 0; try { for (const f of await listeProps()) try { l.push(await lisProposition(f)); } catch (e) { if (e.code !== undefined) throw e; rate++; } }
+  catch (e) { if (location.hash === '#/propositions') $('.attente').outerHTML = `<div class="erreur">${h(e.message)}</div><a class="btn" href="#/boite">Régler la boîte</a>`; return; }
+  nbProp = l.length; majNav(); if (location.hash !== '#/propositions') return;
+  vue.innerHTML = `<div class="page">${tete}${l.length ? `<ul class="acces">${l.map((r, i) => `<li style="display:flex;gap:14px"><div style="flex:1;min-width:0"><b>${h(r.titre)}</b><small>Par ${h(r._par)}, le ${new Date(r._le).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</small>${r._mot ? `<p style="margin:8px 0 0">« ${h(r._mot)} »</p>` : ''}<div class="actions"><button class="fort" data-e="${i}">Examiner</button><button class="danger" data-f="${i}">Refuser</button></div></div>${r.photos[0] || r._apercus[0] ? `<img src="${r.photos[0] || r._apercus[0]}" alt="" style="width:84px;height:84px;object-fit:cover;border-radius:8px;flex:none">` : ''}</li>`).join('')}</ul><p class="aide">En ouvrant une proposition, vous pouvez la corriger, puis choisir de l’ajouter « À tester » ou « Validée ».</p>` : '<p>Aucune proposition en attente.</p>'}${rate ? `<p class="aide">${rate} envoi${rate > 1 ? 's' : ''} illisible${rate > 1 ? 's' : ''} dans la boîte.</p>` : ''}<p><a href="#/boite">Réglages de la boîte</a></p></div>`;
+  $$('[data-e]').forEach(b => { b.onclick = () => { brouillon = l[+b.dataset.e]; location.hash = '#/nouvelle'; }; });
+  $$('[data-f]').forEach(b => { b.onclick = async () => { const r = l[+b.dataset.f]; if (!await demande('Refuser cette proposition ?', `« ${r.titre} » sera effacée de la boîte. ${r._par} n’en sera pas averti par l’appli.`, 'Refuser', 'danger')) return; avecBouton(b, 'Un instant…', async () => { await retireProposition(r._prop, r._sha); avis('Proposition effacée'); await pagePropositions(); }); }; });
+}
+function pageBoite() {
+  if (!admin) { location.hash = '#/gerer'; return; }
+  const compte = admin.depot.split('/')[0], nom = admin.depot.split('/')[1] + '-propositions', ouverte = !!D.boite;
+  vue.innerHTML = `<div class="page"><p class="retour"><a href="#/gerer">Retour</a></p><h1>Boîte aux propositions</h1>
+  <p>${ouverte ? `Elle est ouverte, dans le dépôt <code>${h(D.boite.depot)}</code>. La famille voit l’onglet « Proposer ».` : 'Une fois la boîte ouverte, chaque personne autorisée voit un onglet « Proposer ». À régler une seule fois, pour toute la famille.'}</p>
+  <h2>${ouverte ? 'Remplacer la clé' : 'Ouvrir la boîte'}</h2><ol class="etapes">${ouverte ? '' : `<li>Sur un ordinateur, <a href="https://github.com/new?name=${encodeURIComponent(nom)}&visibility=private" target="_blank" rel="noopener">créez un nouveau dépôt</a> nommé <code>${h(nom)}</code>, en visibilité <b>Private</b>. Laissez-le vide.</li>`}
+  <li><a href="https://github.com/settings/personal-access-tokens/new?name=${encodeURIComponent('Planque propositions')}&contents=write" target="_blank" rel="noopener">Créez une clé GitHub</a> nommée « Planque propositions ».</li><li>Dans « Repository access », prenez « Only select repositories », puis <b>uniquement</b> <code>${h(ouverte ? D.boite.depot.split('/')[1] : nom)}</code>, surtout pas celui du livre.</li><li>Dans « Permissions », vérifiez que « Contents » est sur « Read and write ».</li><li>Créez la clé et collez-la ici.</li></ol>
+  <form id="fb"><div class="champ"><label for="bd">Dépôt des propositions</label><input id="bd" required value="${h(ouverte ? D.boite.depot : compte + '/' + nom)}" autocapitalize="off" spellcheck="false"></div><div class="champ"><label for="bc">Clé de la boîte</label><input id="bc" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"><p class="aide">Elle est partagée, chiffrée, avec les personnes autorisées pour qu’elles puissent envoyer. Elle ne doit donc donner accès qu’à cette boîte.</p></div><div id="be"></div><button class="fort" id="bb">${ouverte ? 'Remplacer la clé' : 'Ouvrir la boîte'}</button></form>
+  ${ouverte ? '<h2>Fermer la boîte</h2><p>L’onglet « Proposer » disparaîtra pour la famille.</p><button class="danger" id="bf">Fermer la boîte</button>' : ''}</div>`;
+  $('#fb').onsubmit = async e => {
+    e.preventDefault(); if (occupe) return; occupe = true; const b = $('#bb'), avant = b.textContent, a = { depot: $('#bd').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), cle: $('#bc').value.trim() }; b.disabled = true; b.textContent = 'Vérification…'; $('#be').innerHTML = '';
+    try {
+      if (!/^[\w.-]+\/[\w.-]+$/.test(a.depot)) throw err('Indiquez le dépôt sous la forme compte/depot.');
+      if (a.depot.toLowerCase() === admin.depot.toLowerCase()) throw err('Ce dépôt est celui du livre. Il en faut un autre, réservé aux propositions.');
+      if (a.cle === admin.cle) throw err('C’est votre clé d’administrateur. Créez une clé à part : celle-ci sera partagée avec la famille.');
+      try { await gh('', {}, a); const f = '/contents/propositions/essai-' + Date.now().toString(36) + '.txt', x = await gh(f, { method: 'PUT', body: JSON.stringify({ message: 'Essai', content: btoa('essai') }) }, a); await gh(f, { method: 'DELETE', body: JSON.stringify({ message: 'Essai', sha: x.content.sha }) }, a); }
+      catch (x) { throw x.code === 401 ? err('Cette clé est refusée par GitHub. Vérifiez que vous l’avez copiée en entier.') : x; }
+      await publie('', d => { d.boite = a; }); avis('La boîte est ouverte. La famille verra l’onglet d’ici une à deux minutes.'); pageBoite(); compteProps();
+    } catch (x) { $('#be').innerHTML = `<div class="erreur">${h(x.message)}</div>`; } finally { occupe = false; if (b.isConnected) { b.disabled = false; b.textContent = avant; } }
+  };
+  if ($('#bf')) $('#bf').onclick = async e => { const b = e.target; if (!await demande('Fermer la boîte ?', 'La famille ne pourra plus proposer de recettes. Vous pourrez la rouvrir avec une clé.', 'Fermer la boîte', 'danger')) return; avecBouton(b, 'Un instant…', async () => { await publie('', d => { delete d.boite; }); nbProp = 0; majNav(); avis('La boîte est fermée'); pageBoite(); }); };
+}
+
 /* ---------- gérer ---------- */
 function pageGerer() {
   const quitter = async () => { if (await demande('Fermer le livre sur cet appareil ?', 'Il faudra de nouveau entrer le code pour l’ouvrir.', 'Fermer le livre', 'danger')) oublie(); };
-  if (!moi.admin) { vue.innerHTML = `<div class="page"><h1>Bonjour ${h(moi.nom)}</h1><p>Votre accès vous permet de consulter, d’imprimer et de partager les recettes.</p><button class="danger" id="deco">Fermer le livre sur cet appareil</button></div>`; $('#deco').onclick = quitter; return; }
+  if (!moi.admin) { vue.innerHTML = `<div class="page"><h1>Bonjour ${h(moi.nom)}</h1><p>Votre accès vous permet de consulter, d’imprimer et de partager les recettes${propose() ? ', et d’en proposer de nouvelles' : ''}.</p><button class="danger" id="deco">Fermer le livre sur cet appareil</button></div>`; $('#deco').onclick = quitter; return; }
   if (!admin) {
     const g = depotDevine();
     vue.innerHTML = `<div class="page"><h1>Bonjour ${h(moi.nom)}</h1><p>Votre code vous reconnaît comme administrateur. Pour modifier le livre depuis cet appareil, collez aussi votre clé GitHub. C’est à faire une seule fois.</p>
@@ -439,6 +523,7 @@ function pageGerer() {
   }
   const tests = D.recettes.filter(r => r.statut === 'test');
   vue.innerHTML = `<div class="page"><h1>Bonjour ${h(admin.nom)}</h1><p><a class="btn fort" href="#/ajouter">Ajouter une recette</a></p>
+  <h2>Propositions de la famille</h2>${D.boite ? `<p>${nbProp ? `${nbProp} recette${nbProp > 1 ? 's' : ''} à examiner.` : 'Aucune proposition en attente.'}</p><a class="btn" href="#/propositions">Ouvrir la boîte</a>` : '<p>Permettez à la famille de vous envoyer des recettes depuis l’appli.</p><a class="btn" href="#/boite">Activer les propositions</a>'}
   <h2>À tester</h2>${tests.length ? `<ul class="lignes">${tests.map(ligne).join('')}</ul>` : '<p>Aucune recette en attente.</p>'}
   <h2>Personnes autorisées</h2><p>Chaque personne a son code. Ajoutez, renouvelez ou retirez un accès.</p><a class="btn" href="#/acces">Gérer les accès</a>
   <h2>Corbeille</h2>${D.corbeille.length ? `<p class="aide">Les 50 dernières recettes supprimées.</p><ul class="lignes">${D.corbeille.map(r => `<li style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--trait)"><span class="t"><b>${h(r.titre)}</b><small>Supprimée par ${h(r.par)} le ${new Date(r.maj).toLocaleDateString('fr-FR')}</small></span><button data-res="${h(r.id)}">Récupérer</button></li>`).join('')}</ul>` : '<p>Elle est vide.</p>'}
@@ -446,7 +531,7 @@ function pageGerer() {
   <h2>Cet appareil</h2><p class="aide" style="margin-bottom:10px">Relié au dépôt <code>${h(admin.depot)}</code></p><button class="danger" id="deco">Fermer le livre sur cet appareil</button></div>`;
   photosPage(true);
   $$('[data-res]').forEach(b => { b.onclick = () => avecBouton(b, 'Un instant…', async () => { const id = b.dataset.res; await publie('récupère une recette', d => { const i = d.corbeille.findIndex(x => x.id === id); if (i < 0) return; const [x] = d.corbeille.splice(i, 1); x.maj = new Date().toISOString(); x.par = admin.nom; d.recettes.push(x); }); avis('Recette remise dans le livre'); pageGerer(); }); });
-  $('#sauve').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...D, clesPhotos: undefined, clePhoto: undefined }, null, 1)], { type: 'application/json' })); a.download = 'recettes-planque-' + new Date().toISOString().slice(0, 10) + '.json'; a.click(); };
+  $('#sauve').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...D, clesPhotos: undefined, clePhoto: undefined, boite: undefined }, null, 1)], { type: 'application/json' })); a.download = 'recettes-planque-' + new Date().toISOString().slice(0, 10) + '.json'; a.click(); };
   $('#deco').onclick = quitter;
 }
 
@@ -464,8 +549,8 @@ async function pageAcces() {
   if (location.hash !== '#/acces') return;
   vue.innerHTML = `<div class="page"><p class="retour"><a href="#/gerer">Retour</a></p><h1>Personnes autorisées</h1>
   <form id="aj" style="display:flex;gap:8px;align-items:flex-end"><div class="champ" style="flex:1;margin:0"><label for="ajn">Prénom</label><input id="ajn" required maxlength="40" autocomplete="off"></div><button class="fort" id="ajb">Ajouter</button></form>
-  <ul class="acces">${l.map(p => `<li><div><b>${h(p.nom)}</b><small>${p.admin ? 'Administrateur' : 'Consultation'}${p.id === moi.id ? ', c’est vous' : ''}</small></div><div class="actions"><button data-v="${p.id}">Voir le code</button><button data-n="${p.id}">Nouveau code</button>${p.admin ? '' : `<button class="danger" data-s="${p.id}">Retirer</button>`}</div></li>`).join('')}</ul>
-  <p class="aide">Une personne retirée ne verra plus rien de ce qui est publié ensuite, et le livre se ferme sur son appareil dès qu’il se connecte. Elle peut garder ce qu’elle a déjà imprimé ou copié.</p></div>`;
+  <ul class="acces">${l.map(p => `<li><div><b>${h(p.nom)}</b><small>${p.admin ? 'Administrateur' : D.boite ? 'Consultation et propositions' : 'Consultation'}${p.id === moi.id ? ', c’est vous' : ''}</small></div><div class="actions"><button data-v="${p.id}">Voir le code</button><button data-n="${p.id}">Nouveau code</button>${p.admin ? '' : `<button class="danger" data-s="${p.id}">Retirer</button>`}</div></li>`).join('')}</ul>
+  <p class="aide">Une personne retirée ne verra plus rien de ce qui est publié ensuite, et le livre se ferme sur son appareil dès qu’il se connecte. Elle peut garder ce qu’elle a déjà imprimé ou copié.${D.boite ? ' En cas de désaccord, remplacez aussi la clé de la boîte aux propositions.' : ''}</p></div>`;
   const qui = id => l.find(p => p.id === id), neuf = async env => { const code = C.nouveauCode(); return { code, kek: C.b64(await C.derive(code, env.sel, env.iter)) }; };
   $('#aj').onsubmit = e => { e.preventDefault(); const nom = $('#ajn').value.trim(); if (!nom) return; if (l.some(p => M.norm(p.nom) === M.norm(nom))) { alerte('Ce prénom existe déjà', 'Ajoutez une initiale pour distinguer les deux personnes.'); return; }
     let np; avecBouton($('#ajb'), 'Ajout…', async () => { await publieAcces(async (p, env) => { np = { id: C.b64(C.hasard(6)), nom, admin: false, ...await neuf(env) }; return p.concat(np); }); await pageAcces(); donneCode(np); }); };
@@ -477,15 +562,15 @@ async function pageAcces() {
 }
 
 /* ---------- navigation ---------- */
-const majNav = () => { $('#navAjouter').hidden = !admin; $('#lienGerer').hidden = !moi; $('.bas').hidden = !moi; if (moi) $('#lienGerer').textContent = admin || !moi.admin ? moi.nom : 'Gérer'; };
+const majNav = () => { $('#navAjouter').hidden = !admin && !propose(); $('#navAjouter').textContent = !admin && propose() ? 'Proposer' : nbProp ? `Ajouter (${nbProp})` : 'Ajouter'; $('#lienGerer').hidden = !moi; $('.bas').hidden = !moi; if (moi) $('#lienGerer').textContent = admin || !moi.admin ? moi.nom : 'Gérer'; };
 let derniere = null;
 function route() {
   if (!D) return;
   const [p, id] = (location.hash.replace(/^#\/?/, '') || '').split('/').map(decodeURIComponent), avant = derniere; derniere = p || '';
   if ($('#dial').open) $('#dial').close();
   document.title = 'La Planque';
-  ({ '': pageListe, r: () => pageFiche(id), carnet: () => pageCarnet(id), 'carnet-modifier': () => pageCarnetModif(id), ajouter: pageAjouter, nouvelle: () => pageForm(), modifier: () => pageForm(id), gerer: pageGerer, acces: pageAcces }[p || ''] || pageListe)();
-  const n = /^carnet/.test(p) ? 'carnet' : /^(ajouter|nouvelle)$/.test(p) ? 'ajouter' : /^(gerer|acces)$/.test(p) ? '' : 'liste';
+  ({ '': pageListe, r: () => pageFiche(id), carnet: () => pageCarnet(id), 'carnet-modifier': () => pageCarnetModif(id), ajouter: pageAjouter, nouvelle: () => pageForm(), modifier: () => pageForm(id), gerer: pageGerer, acces: pageAcces, propositions: pagePropositions, boite: pageBoite }[p || ''] || pageListe)();
+  const n = /^carnet/.test(p) ? 'carnet' : /^(ajouter|nouvelle|propositions)$/.test(p) ? 'ajouter' : /^(gerer|acces|boite)$/.test(p) ? '' : 'liste';
   $$('.bas a').forEach(a => { if (a.dataset.n === n) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if (avant !== null) { if (!p) scrollTo(0, scrollListe); else if (avant !== derniere || p === 'r') { scrollTo(0, 0); vue.focus({ preventScroll: true }); } }
 }
@@ -493,4 +578,5 @@ addEventListener('scroll', () => { if (derniere === '' && !location.hash.replace
 addEventListener('hashchange', route);
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 majNav(); charge();
+let vuLe = Date.now(); document.addEventListener('visibilitychange', () => { if (document.hidden) { vuLe = Date.now(); return; } if (D && !occupe && Date.now() - vuLe > 120000 && !surFormulaire() && !$('#dial').open) charge(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:' || location.hostname === 'localhost') navigator.serviceWorker.register('sw.js').catch(() => {});
