@@ -224,12 +224,13 @@ function pageFiche(id) {
   ${r.statut === 'test' ? `<div class="bandeau"><span><b>À tester.</b> ${admin ? 'Une fois la recette essayée et approuvée, validez-la.' : 'Elle sera validée après essai.'}</span>${admin ? '<button class="ok" id="valide">Valider la recette</button>' : ''}</div>` : ''}
   <h1>${h(r.titre)}</h1>${r.sousTitre ? `<p class="sous">${h(r.sousTitre)}</p>` : ''}
   <ul class="meta">${meta.map(m => `<li><b>${m[0]}</b> ${h(m[1])}</li>`).join('')}<li><b>Type</b> ${h(r.types.join(', '))}</li></ul>
-  <div class="actions"><button class="fort" id="imprime">Imprimer</button><button id="partage">Partager</button>${admin ? `<button id="phAj">Ajouter une photo</button><a class="btn" href="#/modifier/${r.id}">Modifier</a>${r.statut === 'ok' ? '<button id="retest">Remettre à tester</button>' : ''}<button class="danger" id="suppr">Supprimer</button>` : ''}</div>
+  <div class="actions"><button class="fort" id="imprime">Imprimer</button><button id="pdf">PDF</button><button id="partage">Partager</button>${admin ? `<button id="phAj">Ajouter une photo</button><a class="btn" href="#/modifier/${r.id}">Modifier</a>${r.statut === 'ok' ? '<button id="retest">Remettre à tester</button>' : ''}<button class="danger" id="suppr">Supprimer</button>` : ''}</div>
   ${r.photos.length ? `<div class="photos">${r.photos.map(p => balise(p, r.titre)).join('')}</div>` : ''}
   ${r.intro ? texte(r.intro) : ''}
   ${r.ingredients ? `<h2>Ingrédients</h2>${texte(r.ingredients, true)}` : ''}${r.recette ? `<h2>Recette</h2>${texte(r.recette)}` : ''}${r.astuces ? `<h2>Astuces et variantes</h2>${texte(r.astuces)}` : ''}
   ${r.proposePar ? `<p class="pied">Proposée par ${h(r.proposePar)}</p>` : ''}${r.par ? `<p class="pied">Dernière modification par ${h(r.par)}, le ${new Date(r.maj).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}</p>` : ''}</article>`;
-  $('#imprime').onclick = imprime; photosPage();
+  const papier = { titre: r.titre, sous: r.sousTitre, meta, intro: r.intro, ingredients: r.ingredients, recette: r.recette, astuces: r.astuces, _photo: r.photos[0] };
+  $('#imprime').onclick = e => sortPapier(e.target, papier, true); $('#pdf').onclick = e => sortPapier(e.target, papier, false); photosPage();
   $('#partage').onclick = async () => { const d = { title: r.titre, text: r.titre, url: location.href }; try { if (navigator.share) await navigator.share(d); else { await navigator.clipboard.writeText(d.url); avis('Lien copié'); } } catch (e) { if (e.name !== 'AbortError') avis('Le partage n’a pas fonctionné'); } };
   if (!admin) return;
   $('#phAj').onclick = async e => {
@@ -246,9 +247,42 @@ function pageFiche(id) {
     avecBouton(b, 'Suppression…', async () => { await publie(`supprime « ${r.titre} »`, d => { const i = d.recettes.findIndex(x => x.id === id); if (i < 0) return; const [x] = d.recettes.splice(i, 1); x.maj = new Date().toISOString(); x.par = admin.nom; d.corbeille.unshift(x); d.corbeille = d.corbeille.slice(0, 50); }); avis('Recette supprimée'); location.hash = '#/'; });
   };
 }
-async function imprime() {
-  await Promise.race([photosPage(), new Promise(r => setTimeout(r, 5000))]);
-  window.print();
+/* ---------- papier : un PDF d'une feuille A4, à imprimer, enregistrer ou envoyer ---------- */
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1), MOBILE = IOS || /Android/.test(navigator.userAgent);
+async function photoPapier(nom) { // JPEG ordinaire, en octets, avec ses dimensions
+  const i = await chargeImage(nom.startsWith('data:') ? nom : await photo(nom)), u = reduit(i, 1000, .82), w = i.naturalWidth, H = i.naturalHeight; return { octets: C.oct(u.split(',')[1]), l: w, h: H };
+}
+async function pageImage(blob, n, echelle) { // une page du PDF en image, pour l'aperçu et l'impression sur ordinateur
+  const pdfjs = await import(new URL('lib/pdf.min.js', URL_DATA).href); pdfjs.GlobalWorkerOptions.workerSrc = new URL('lib/pdf.worker.min.js', URL_DATA).href;
+  const doc = await pdfjs.getDocument({ data: await blob.arrayBuffer() }).promise, o = [];
+  for (let i = 1; i <= Math.min(n, doc.numPages); i++) { const p = await doc.getPage(i), v = p.getViewport({ scale: echelle }), c = document.createElement('canvas'); c.width = v.width; c.height = v.height; await p.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: v }).promise; o.push(c); }
+  return o;
+}
+async function sortPapier(b, o, imprimer) {
+  if (occupe) return; occupe = true; const avant = b.textContent; b.disabled = true; b.textContent = 'Préparation…';
+  const fin = () => { occupe = false; if (b.isConnected) { b.disabled = false; b.textContent = avant; } };
+  try {
+    await script('papier.js'); const { _photo, ...x } = o;
+    if (_photo) try { x.photo = await Promise.race([photoPapier(_photo), new Promise((r, k) => setTimeout(k, 6000))]); } catch (e) {} // sans réseau, la fiche sort sans photo
+    const r = await window.fabriquePdf(x), nom = (o.titre.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/œ/g, 'oe').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'recette') + '.pdf', f = new File([r.blob], nom, { type: 'application/pdf' });
+    if (MOBILE) { fin(); await donnePapier(f, r.pages, imprimer); return; }
+    if (imprimer) await imprimeImages(await pageImage(r.blob, r.pages, 2.8)); else { telecharge(f); avis('PDF enregistré dans vos téléchargements'); }
+  } catch (e) { console.error(e); await alerte('Le document n’a pas pu être préparé', e.code !== undefined ? e.message : 'Vérifiez la connexion, puis réessayez.'); } finally { fin(); }
+}
+function telecharge(f) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+async function imprimeImages(l) {
+  const z = document.createElement('div'); z.id = 'papier'; for (const c of l) { const i = new Image(); i.src = c.toDataURL('image/png'); await i.decode().catch(() => 0); z.append(i); }
+  const st = document.createElement('style'); st.textContent = '@page{size:A4;margin:0}'; document.head.append(st); document.body.append(z); document.body.classList.add('papier');
+  const ote = () => { z.remove(); st.remove(); document.body.classList.remove('papier'); }; addEventListener('afterprint', () => setTimeout(ote, 500), { once: true }); window.print(); setTimeout(ote, 120000);
+}
+/* Le menu de partage ne s'ouvre que sur un appui direct : d'où l'aperçu avec son bouton. */
+async function donnePapier(f, pages, imprimer) {
+  const partage = navigator.canShare && navigator.canShare({ files: [f] });
+  await dialogue(`<h2>${imprimer ? 'Imprimer' : 'PDF'}</h2><div id="apercu" class="apercu"><p class="aide">Aperçu en préparation…</p></div><p>${!partage ? 'Ouvrez le document, puis imprimez-le ou enregistrez-le.' : imprimer ? `Touchez le bouton, puis « Imprimer » dans le menu qui s’ouvre${IOS ? ' (faites défiler la liste vers le bas)' : ''}.` : IOS ? 'Touchez le bouton, puis « Enregistrer dans Fichiers », ou choisissez à qui l’envoyer.' : 'Enregistrez le fichier ou choisissez à qui l’envoyer.'}</p><div class="fin"><button data-r="">Fermer</button>${partage && !IOS ? '<button type="button" id="enr">Enregistrer</button>' : ''}<button type="button" class="fort" id="sort">${!partage ? 'Ouvrir le PDF' : imprimer ? 'Imprimer' : IOS ? 'Enregistrer ou envoyer' : 'Envoyer'}</button></div>`, d => {
+    pageImage(f, 1, 1.3).then(([c]) => { const a = $('#apercu', d); if (a) { a.replaceChildren(c); c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Aperçu de la page'); } }, () => { const a = $('#apercu', d); if (a) a.hidden = true; });
+    if ($('#enr', d)) $('#enr', d).onclick = () => telecharge(f);
+    $('#sort', d).onclick = () => { if (partage) navigator.share({ files: [f] }).catch(e => { if (e.name !== 'AbortError') { avis('Le menu de partage ne s’est pas ouvert'); } }); else location.href = URL.createObjectURL(f); };
+  });
 }
 
 /* ---------- carnet ---------- */
@@ -261,8 +295,8 @@ function pageCarnet(id) {
     const m = new Date().toLocaleDateString('fr-FR', { month: 'long' }), b = t.split(/\n(?=\*\*)/), i = b.findIndex(x => M.norm(x).startsWith('**' + M.norm(m) + '**'));
     if (i > 0) t = '## En ce moment\n' + b[i] + '\n## Toute l’année\n' + b.slice(1).join('\n');
   }
-  vue.innerHTML = `<p class="retour"><a href="#/carnet">Retour au carnet</a></p><article class="fiche"><h1>${h(c.titre)}</h1><div class="actions"><button class="fort" id="imprime">Imprimer</button>${admin ? `<a class="btn" href="#/carnet-modifier/${id}">Modifier</a>` : ''}</div>${texte(t)}</article>`;
-  $('#imprime').onclick = imprime;
+  vue.innerHTML = `<p class="retour"><a href="#/carnet">Retour au carnet</a></p><article class="fiche"><h1>${h(c.titre)}</h1><div class="actions"><button class="fort" id="imprime">Imprimer</button><button id="pdf">PDF</button>${admin ? `<a class="btn" href="#/carnet-modifier/${id}">Modifier</a>` : ''}</div>${texte(t)}</article>`;
+  $('#imprime').onclick = e => sortPapier(e.target, { titre: c.titre, texte: t }, true); $('#pdf').onclick = e => sortPapier(e.target, { titre: c.titre, texte: t }, false);
 }
 function pageCarnetModif(id) {
   const c = D.carnet.find(x => x.id === id); if (!c || !admin) { location.hash = '#/carnet'; return; }

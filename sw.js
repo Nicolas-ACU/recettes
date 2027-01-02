@@ -1,6 +1,6 @@
 /* Hors connexion. Ne touche qu'aux caches « planque- » : d'autres applis partagent la même adresse github.io. */
-const V = 'planque-appli-4', LIB = 'planque-lib-1', PHOTOS = 'planque-photos';
-const BASE = ['./', 'style.css', 'app.js', 'moteur.js', 'coffre.js', 'manifest.webmanifest', 'polices/titres.woff2', 'polices/texte.woff2', 'polices/texte-gras.woff2', 'icones/icone-180.png', 'icones/icone-192.png'];
+const V = 'planque-appli-5', LIB = 'planque-lib-1', PHOTOS = 'planque-photos';
+const BASE = ['./', 'style.css', 'app.js', 'moteur.js', 'coffre.js', 'papier.js', 'manifest.webmanifest', 'polices/titres.woff2', 'polices/texte.woff2', 'polices/texte-gras.woff2', 'icones/icone-180.png', 'icones/icone-192.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(BASE)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => /^planque-(appli|lib)-/.test(n) && n !== V && n !== LIB).map(n => caches.delete(n)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

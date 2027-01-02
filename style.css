@@ -123,3 +123,6 @@ main:focus-visible{outline:none}
 .zone{position:absolute;border:3px solid var(--cire);box-shadow:0 0 0 1px var(--marine);background:rgba(244,189,26,.06);touch-action:none;cursor:move;-webkit-user-select:none;user-select:none}
 .zone i{position:absolute;width:46px;height:46px;touch-action:none}.zone i::after{content:"";position:absolute;inset:11px;border-radius:50%;background:var(--cire);border:3px solid var(--marine)}
 .zone i[data-c="0"]{left:-23px;top:-23px}.zone i[data-c="1"]{right:-23px;top:-23px}.zone i[data-c="2"]{left:-23px;bottom:-23px}.zone i[data-c="3"]{right:-23px;bottom:-23px}
+#papier{display:none}
+.apercu{background:var(--ecume);padding:10px;border-radius:10px;text-align:center;margin-bottom:12px;min-height:120px}.apercu canvas{max-width:100%;max-height:44dvh;border:1px solid var(--trait);display:inline-block}
+@media print{body.papier>*:not(#papier){display:none!important}body.papier #papier{display:block}#papier img{display:block;width:100%;height:auto;max-height:99.5vh;object-fit:contain;break-after:page}#papier img:last-child{break-after:auto}}
